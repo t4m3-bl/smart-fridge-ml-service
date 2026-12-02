@@ -147,6 +147,30 @@ def test_unknown_dates_and_fenced_json():
     assert response.expiry_date == ""
 
 
+async def test_rendered_file_prompts_sent_to_model(tmp_path):
+    path = tmp_path / "system.txt"
+    path.write_text("Категории: {{categories}}", encoding="utf-8")
+
+    def handler(request):
+        messages = json.loads(request.content)["messages"]
+        assert messages[0]["content"] == "Категории: мясо, другое"
+        assert messages[1]["content"][0]["text"] == "Язык: русский"
+        return httpx.Response(200, json=completion())
+
+    model = model_client(
+        handler,
+        LLMConfig(
+            system_prompt_file=path,
+            user_prompt="Язык: {{language}}",
+            prompt_variables={"categories": ["мясо", "другое"], "language": "русский"},
+        ),
+    )
+    try:
+        assert (await model.recognize([])).name == PRODUCT["name"]
+    finally:
+        await model.aclose()
+
+
 async def test_truncated_model_response():
     model = model_client(
         lambda request: httpx.Response(200, json=completion(finish_reason="length"))

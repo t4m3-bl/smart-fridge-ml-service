@@ -6,6 +6,7 @@ from pydantic import ValidationError
 
 from app.config import LLMConfig
 from app.errors import ServiceError
+from app.llm.prompts import PromptTemplates
 from app.schemas import ProductInfo
 
 
@@ -27,6 +28,7 @@ def parse_product(text: str) -> ProductInfo:
 class LLMClient:
     def __init__(self, config: LLMConfig, client: AsyncOpenAI | None = None):
         self.config = config
+        self.prompts = PromptTemplates(config)
         self.client = (
             client
             if client is not None
@@ -40,7 +42,8 @@ class LLMClient:
 
     async def recognize(self, images: list[str]) -> ProductInfo:
         config = self.config
-        content = [{"type": "text", "text": config.user_prompt}]
+        system_prompt, user_prompt = self.prompts.render()
+        content = [{"type": "text", "text": user_prompt}]
         for image in images:
             image_url = {"url": image}
             if config.image_detail is not None:
@@ -49,7 +52,7 @@ class LLMClient:
         params = {
             "model": config.model,
             "messages": [
-                {"role": "system", "content": config.system_prompt},
+                {"role": "system", "content": system_prompt},
                 {"role": "user", "content": content},
             ],
             config.token_parameter: config.max_output_tokens,

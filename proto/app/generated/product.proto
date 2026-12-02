@@ -1,0 +1,21 @@
+syntax = "proto3";
+
+package smart_fridge.v1;
+
+service ProductRecognitionService {
+  rpc RecognizeProduct(RecognizeProductRequest) returns (RecognizeProductResponse);
+}
+
+message RecognizeProductRequest {
+  // Ordered object keys in the Yandex Cloud bucket configured on the ML service.
+  repeated string image_keys = 1;
+}
+
+message RecognizeProductResponse {
+  string name = 1;
+  string category = 2;
+  // Calendar date in DD.MM.YYYY format. Empty if unrecognized.
+  string production_date = 3;
+  // Calendar date in DD.MM.YYYY format. Empty if unrecognized.
+  string expiry_date = 4;
+}

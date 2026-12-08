@@ -11,6 +11,7 @@ from app.config import Settings
 from app.errors import ServiceError
 from app.generated import product_pb2, product_pb2_grpc
 from app.llm.client import LLMClient
+from app.llm.logging import configure_inference_logging
 from app.service import RecognitionService
 from app.storage.s3 import S3Storage
 
@@ -53,6 +54,7 @@ class ProductRecognitionService(product_pb2_grpc.ProductRecognitionServiceServic
 def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        configure_inference_logging()
         config = settings or Settings()
         async with AsyncExitStack() as stack:
             storage = await asyncio.to_thread(S3Storage, config.storage)

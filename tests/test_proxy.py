@@ -2,6 +2,7 @@ import asyncio
 import json
 from io import BytesIO
 from unittest.mock import AsyncMock
+from uuid import UUID
 
 import grpc
 import httpx
@@ -13,6 +14,7 @@ from app.config import LLMConfig, Settings
 from app.errors import ServiceError
 from app.generated import product_pb2, product_pb2_grpc
 from app.llm.client import LLMClient, parse_product
+from app.llm.logging import logger as inference_logger
 from app.service import RecognitionService
 from main import ProductRecognitionService
 
@@ -48,6 +50,154 @@ def model_client(handler, config=None):
         http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
     )
     return LLMClient(config or LLMConfig(), client)
+
+
+@pytest.mark.parametrize("with_usage", [True, False])
+async def test_inference_logs_redact_images_and_report_usage(caplog, monkeypatch, with_usage):
+    monkeypatch.setattr(inference_logger, "handlers", [])
+    monkeypatch.setattr(inference_logger, "propagate", True)
+    caplog.set_level("INFO", logger=inference_logger.name)
+    image = "data:image/jpeg;base64," + "A" * 400
+    prompt = "Начало промпта. " * 30
+
+    def handler(request):
+        body = json.loads(request.content)
+        assert body["messages"][0]["content"] == prompt
+        assert body["messages"][1]["content"][0]["text"] == prompt
+        assert body["messages"][1]["content"][1]["image_url"]["url"] == image
+        result = completion()
+        if with_usage:
+            result["usage"] = {
+                "prompt_tokens": 100,
+                "completion_tokens": 40,
+                "total_tokens": 140,
+                "completion_tokens_details": {"reasoning_tokens": 20},
+            }
+        return httpx.Response(200, json=result)
+
+    model = model_client(
+        handler,
+        LLMConfig(
+            extra_headers={"Authorization": "Bearer secret"},
+            system_prompt=prompt,
+            user_prompt=prompt,
+        ),
+    )
+    try:
+        await model.recognize([image])
+    finally:
+        await model.aclose()
+    records = [
+        json.loads(record.message)
+        for record in caplog.records
+        if record.name == inference_logger.name
+    ]
+    request, response = records
+    assert request["event"] == "llm.request"
+    messages = request["params"]["messages"]
+    assert messages[0]["content"] == prompt[:200] + "...[truncated]"
+    assert messages[1]["content"][0]["text"] == prompt[:200] + "...[truncated]"
+    assert response["event"] == "llm.response"
+    assert request["request_id"] == response["request_id"]
+    assert "A" * 400 not in caplog.text
+    assert "Bearer secret" not in caplog.text
+    assert "[truncated]" in caplog.text
+    assert response["model"] == "test"
+    assert json.loads(response["choices"][0]["content"]) == PRODUCT
+    for name, expected in {
+        "input_tokens": 100,
+        "output_tokens": 40,
+        "total_tokens": 140,
+        "reasoning_tokens": 20,
+    }.items():
+        assert response[name] == (expected if with_usage else None)
+
+
+async def test_inference_error_log(caplog, monkeypatch):
+    monkeypatch.setattr(inference_logger, "handlers", [])
+    monkeypatch.setattr(inference_logger, "propagate", True)
+    caplog.set_level("INFO", logger=inference_logger.name)
+    model = model_client(
+        lambda request: httpx.Response(429, json={"error": {"message": "private upstream body"}})
+    )
+    try:
+        with pytest.raises(ServiceError):
+            await model.recognize([])
+    finally:
+        await model.aclose()
+    records = [
+        json.loads(record.message)
+        for record in caplog.records
+        if record.name == inference_logger.name
+    ]
+    assert records[-1]["event"] == "llm.error"
+    assert records[-1]["status_code"] == 429
+    assert records[-1]["request_id"] == records[0]["request_id"]
+    assert "private upstream body" not in caplog.text
+
+
+async def test_session_headers_are_isolated_between_concurrent_recognitions():
+    requests = []
+
+    async def handler(request):
+        requests.append(request)
+        await asyncio.sleep(0)
+        return httpx.Response(200, json=completion())
+
+    config = LLMConfig(
+        extra_headers={"User-Agent": "smart-fridge-test/1.0", "X-OpenCode-Session": "stale"},
+        session_header_name="x-opencode-session",
+    )
+    model = model_client(handler, config)
+    try:
+        await asyncio.gather(model.recognize([]), model.recognize([]))
+        sessions = [request.headers["x-opencode-session"] for request in requests]
+        assert len(set(sessions)) == 2
+        assert all(UUID(session).version == 4 for session in sessions)
+        assert all(len(request.headers.get_list("x-opencode-session")) == 1 for request in requests)
+        assert all(request.headers["user-agent"] == "smart-fridge-test/1.0" for request in requests)
+        assert config.extra_headers["X-OpenCode-Session"] == "stale"
+    finally:
+        await model.aclose()
+
+
+async def test_session_header_survives_sdk_retry():
+    sessions = []
+
+    def handler(request):
+        sessions.append(request.headers["x-opencode-session"])
+        if len(sessions) == 1:
+            return httpx.Response(503, headers={"retry-after-ms": "1"}, json={"error": "retry"})
+        return httpx.Response(200, json=completion())
+
+    client = AsyncOpenAI(
+        api_key="test",
+        base_url="https://model.test/v1",
+        max_retries=1,
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
+    model = LLMClient(LLMConfig(session_header_name="x-opencode-session"), client)
+    try:
+        await model.recognize([])
+        assert len(sessions) == 2
+        assert sessions[0] == sessions[1]
+    finally:
+        await model.aclose()
+
+
+@pytest.mark.parametrize("headers", [{}, {"User-Agent": "custom-service/1.0"}])
+async def test_session_header_disabled(headers):
+    def handler(request):
+        assert "x-opencode-session" not in request.headers
+        for name, value in headers.items():
+            assert request.headers[name] == value
+        return httpx.Response(200, json=completion())
+
+    model = model_client(handler, LLMConfig(extra_headers=headers))
+    try:
+        await model.recognize([])
+    finally:
+        await model.aclose()
 
 
 @pytest.mark.parametrize("dates", [("05.11.2026", "10.12.2026"), (None, None)])

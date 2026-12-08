@@ -1,11 +1,16 @@
+import asyncio
+import logging
 import re
+from time import perf_counter
 from typing import Protocol
+from uuid import uuid4
 
 from openai import APIConnectionError, APIError, APIStatusError, APITimeoutError, AsyncOpenAI
 from pydantic import ValidationError
 
 from app.config import LLMConfig
 from app.errors import ServiceError
+from app.llm.logging import log_event
 from app.llm.prompts import PromptTemplates
 from app.schemas import ProductInfo
 
@@ -74,24 +79,84 @@ class LLMClient:
             }
         if config.extra_body:
             params["extra_body"] = config.extra_body
+        headers = dict(config.extra_headers)
+        if config.session_header_name:
+            header_name = config.session_header_name
+            headers = {
+                name: value
+                for name, value in headers.items()
+                if name.lower() != header_name.lower()
+            }
+            # One recognition is one session, including automatic SDK retries.
+            headers[header_name] = str(uuid4())
+        if headers:
+            params["extra_headers"] = headers
+        request_id = str(uuid4())
+        started = perf_counter()
+        log_event("llm.request", request_id=request_id, params=params)
+
+        def log_error(exc: Exception) -> None:
+            # Exception text can contain provider response bodies or credentials.
+            log_event(
+                "llm.error",
+                level=logging.ERROR,
+                request_id=request_id,
+                model=config.model,
+                error_type=type(exc).__name__,
+                status_code=getattr(exc, "status_code", None),
+                duration_seconds=round(perf_counter() - started, 3),
+            )
+
         try:
-            print("PARAMS")
-            print(params)
             response = await self.client.chat.completions.create(**params)
-            print("\n\n\n RESPONSE")
-            print(response)
+        except asyncio.CancelledError:
+            log_event(
+                "llm.cancelled",
+                request_id=request_id,
+                model=config.model,
+                duration_seconds=round(perf_counter() - started, 3),
+            )
+            raise
         except APITimeoutError as exc:
+            log_error(exc)
             raise ServiceError("deadline_exceeded", "Model request timed out") from exc
         except APIConnectionError as exc:
+            log_error(exc)
             raise ServiceError("unavailable", "Model endpoint unavailable") from exc
         except APIStatusError as exc:
+            log_error(exc)
             if exc.status_code == 429:
                 raise ServiceError("resource_exhausted", "Model rate limit exceeded") from exc
             if exc.status_code >= 500:
                 raise ServiceError("unavailable", "Model server error") from exc
             raise ServiceError("failed_precondition", "Model rejected configured request") from exc
         except APIError as exc:
+            log_error(exc)
             raise ServiceError("internal", "Invalid model API response") from exc
+        usage = response.usage
+        details = getattr(usage, "completion_tokens_details", None)
+        log_event(
+            "llm.response",
+            request_id=request_id,
+            response_id=response.id,
+            model=response.model,
+            requested_model=config.model,
+            duration_seconds=round(perf_counter() - started, 3),
+            input_tokens=getattr(usage, "prompt_tokens", None),
+            output_tokens=getattr(usage, "completion_tokens", None),
+            reasoning_tokens=getattr(details, "reasoning_tokens", None),
+            total_tokens=getattr(usage, "total_tokens", None),
+            choices=[
+                {
+                    "index": item.index,
+                    "finish_reason": item.finish_reason,
+                    "content": item.message.content,
+                    "refusal": item.message.refusal,
+                    "reasoning_content": getattr(item.message, "reasoning_content", None),
+                }
+                for item in response.choices
+            ],
+        )
         if not response.choices:
             raise ServiceError("internal", "Model returned no choices")
         choice = response.choices[0]

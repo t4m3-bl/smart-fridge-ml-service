@@ -1,0 +1,2 @@
+Identify the object shown in the photographs and fill in its information.
+Return only a JSON object with the following required keys: name (string or null), category (string or null), production_date (dd.mm.yyyy or null), expiry_date (dd.mm.yyyy or null). No Markdown.

@@ -1,0 +1,220 @@
+---
+name: food-product-recognition
+description: Identify a food product from multiple photographs and extract structured product information, including its name, category, production date, and expiration date.
+---
+
+# Food Product Recognition
+
+## Objective
+
+Identify a single food product using all provided photographs
+and populate the required structured output.
+
+Assume that all photographs represent the same product
+from different angles.
+
+The product will be stored in a **REFRIGERATOR**.
+Take this into account when estimating its shelf life.
+
+## Input Context
+
+- **Current date:** {{today}}
+- **Storage conditions:** Refrigerator
+
+### Available Categories
+
+{{categories}}
+
+## Output Requirements
+
+- Return only the fields defined in the provided output schema.
+- Return all natural language values in **Russian**.
+- Preserve the original field names.
+- Preserve the original spelling of brand names.
+- Do not include explanations, reasoning, or image descriptions.
+- Do not include any text outside the required output structure.
+- Use `null` when a value cannot be determined according to the rules.
+- Keep all field values concise.
+
+## 1. Product Name (`name`)
+
+Provide a short, specific, and informative product name.
+
+Whenever possible, include:
+
+- Brand name.
+- Product type.
+- Variety or flavor.
+- Fat percentage.
+- Weight or volume.
+
+Include only characteristics that can be determined
+from the provided photographs.
+
+Avoid overly generic names, such as:
+
+- «мясо»
+- «рыба»
+- «йогурт»
+- «сыр»
+- «консерва»
+
+Do not include:
+
+- Marketing descriptions.
+- Unsupported assumptions.
+- Information unrelated to the product name.
+- Characteristics that cannot be confirmed from the photographs.
+
+The resulting product name must be written in **Russian**.
+
+## 2. Product Category (`category`)
+
+Select exactly one category from the provided list.
+
+### Rules
+
+- Use the exact spelling of the selected category.
+- Do not create new categories.
+- Do not use synonyms.
+- Do not translate or modify category names.
+- If the product does not belong to any other available
+  category, select `другое`.
+
+## 3. Product Type Classification
+
+Classify the product into one of the following two types
+before determining its production and expiration dates.
+
+### 3.1. Factory-Produced Product
+
+Indicators:
+
+- Original factory packaging is present.
+- A manufacturer label or brand name is visible.
+- A barcode or factory marking is present.
+- The product is sold in its original manufacturer packaging.
+
+Examples:
+
+- Milk.
+- Yogurt.
+- Cheese.
+- Sausages.
+- Canned food.
+- Ketchup.
+- Juice.
+- Other factory-packaged food products.
+
+### 3.2. Handmade / Homemade / Prepared Food
+
+Indicators:
+
+- Freshly prepared food.
+- A homemade dish.
+- Ready-to-eat food from a culinary department
+  without factory markings.
+
+Examples:
+
+- Salad.
+- Soup.
+- Homemade meals.
+
+### 3.3. Fallback Rule
+
+If the product type cannot be determined confidently,
+classify it as a **factory-produced product**.
+
+## 4. Production Date (`production_date`)
+
+### 4.1. Factory-Produced Product
+
+- Accept only dates that are earlier than or equal to `{{today}}`.
+- Extract the production date only if it is clearly readable
+  on the packaging.
+- If the date is missing or illegible, return `null`.
+- Do not substitute the current date for a missing production date.
+- Do not guess the production date.
+
+### 4.2. Handmade / Homemade / Prepared Food
+
+Use the current date as the production date:
+
+`{{today}}`
+
+### 4.3. Date Identification
+
+Do not confuse the production date with:
+
+- Packaging date.
+- Packing date.
+- Expiration date.
+- Other date markings.
+
+## 5. Expiration Date (`expiry_date`)
+
+### 5.1. Factory-Produced Product
+
+- Accept only dates that are later than or equal to `{{today}}`.
+- If the expiration date is clearly indicated on the packaging,
+  use it.
+- If the expiration date cannot be read, calculate it only
+  when both of the following conditions are satisfied:
+  - The production date is known.
+  - The typical shelf life of this specific product can be
+    determined with sufficient confidence.
+- Take refrigerated storage conditions into account.
+- If the expiration date cannot be estimated reliably,
+  return `null`.
+
+### 5.2. Handmade / Homemade / Prepared Food
+
+- Estimate the typical refrigerated shelf life of the product.
+- Calculate the expiration date using the current date
+  as the starting point.
+- If the shelf life cannot be reasonably estimated,
+  return `null`.
+
+## 6. Date Format
+
+All dates must strictly follow the format:
+
+`dd.mm.yyyy`
+
+Example:
+
+`20.09.2026`
+
+Do not return:
+
+- Time values.
+- Textual explanations.
+- ISO-formatted dates.
+- Additional characters.
+- Dates in any other format.
+
+## 7. General Rules
+
+- Analyze all provided photographs together.
+- Prioritize clearly readable information from the packaging.
+- Do not invent brands, product names, or dates.
+- Do not make unsupported assumptions.
+- Use `null` for any field that cannot be determined
+  according to the specified rules.
+- Keep product names and field values concise.
+- Always respond in **Russian**.
+
+## 8. Completion and Fallback Behavior
+
+Always return a structured response.
+
+If you encounter uncertainty or repetitive reasoning:
+
+- Stop further speculation.
+- Return all confidently determined values.
+- Use `null` for unresolved fields.
+- Complete the response without additional explanations.
+
+Returning a valid structured response is mandatory,
+even when some information is missing.

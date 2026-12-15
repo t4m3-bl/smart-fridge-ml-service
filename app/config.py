@@ -1,5 +1,7 @@
 """Service defaults and prompts. Override using .env, e.g. LLM__MODEL or IMAGE__SIZE."""
 
+import re
+from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from PIL import ImageColor
@@ -42,6 +44,11 @@ class StorageConfig(ConfigModel):
     max_attempts: int = Field(default=3, ge=1)
 
 
+class CurrentDate(ConfigModel):
+    source: Literal["current_date"] = "current_date"
+    format: str = "%d.%m.%Y"
+
+
 class LLMConfig(ConfigModel):
     base_url: str = "http://127.0.0.1:8001/v1"
     model: str = Field(default="gemma4_26b_gguf", min_length=1)
@@ -56,16 +63,41 @@ class LLMConfig(ConfigModel):
         "Все фотографии относятся к одному продукту. Без рассуждений и Markdown."
     )
     user_prompt: str = "Прочитай информацию о продукте на всех фотографиях и верни JSON."
-    temperature: float | None = Field(default=0.1, ge=0, le=2)
+    system_prompt_file: Path | None = None
+    user_prompt_file: Path | None = None
+    prompt_variables: dict[str, str | list[str] | int | float | bool | CurrentDate] = Field(
+        default_factory=dict
+    )
+
+    @field_validator("prompt_variables")
+    @classmethod
+    def validate_variable_names(cls, values: dict) -> dict:
+        if any(not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) for name in values):
+            raise ValueError("Prompt variable names must match [A-Za-z_][A-Za-z0-9_]*")
+        return values
+
+    temperature: float | None = Field(default=None, ge=0, le=2)
     top_p: float | None = Field(default=None, gt=0, le=1)
-    max_output_tokens: int = Field(default=1024, gt=0)
+    max_output_tokens: int = Field(default=None, gt=0)
     token_parameter: Literal["max_tokens", "max_completion_tokens"] = "max_tokens"
     image_detail: Literal["auto", "low", "high"] | None = "auto"
     output_mode: Literal["strict", "schema", "json", "text"] = "json"
     reasoning_effort: str | None = None
     extra_body: dict[str, Any] = Field(default_factory=dict)
+    extra_headers: dict[str, str] = Field(default_factory=dict)
+    session_header_name: str | None = None
     timeout_seconds: float = Field(default=120, gt=0)
     max_retries: int = Field(default=1, ge=0, le=5)
+
+    @field_validator("session_header_name", mode="before")
+    @classmethod
+    def validate_session_header_name(cls, value: str | None) -> str | None:
+        # .env values are strings; allow explicit disabling without changing code.
+        if value is None or value == "null":
+            return None
+        if not isinstance(value, str) or not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", value):
+            raise ValueError("session_header_name must be an HTTP header name or null")
+        return value
 
     @field_validator("extra_body")
     @classmethod
